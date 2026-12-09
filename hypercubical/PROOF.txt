@@ -1,0 +1,14 @@
+# hyperactivity toolchain: kernel src/*.c byte-identical to avikj/hyperactivity db0ed75 (2026-12-09), built with `make build/cubical`
+# majestic-lisp at f3096f5. command, run from a scratch directory:
+$ CUBICAL_NOCACHE=1 $HX/build/cubical --read $HX/lib/core.hypercubical
+189 passed, 0 failed; 2870001 interaction steps performed; 23922 cells live; 2708 payloads live
+
+$ CUBICAL_NOCACHE=1 $HX/build/cubical --read $HX/lib/core.hypercubical majestic-lisp/hypercubical/laws.hypercubical
+maj-eval fuel (l2 pair-fn (n #1))
+  = m-cons (m-sym #7104884) (m-cons (m-sym #27985248628601445) (m-cons (m-cons (m-cons (m-sym #120) (m-num #1)) m-nil) (m-cons (m-cons (m-sym #121) m-nil) (m-cons (m-cons (m-cons (m-sym #1668247155) (m-cons (m-sym #120) (m-cons (m-sym #121) m-nil))) m-nil) m-nil))))   [766 steps, 38 cells]
+maj-eval big (l3 self-apply fact-fn (n #10))
+  = m-num #3628800   [33853 steps, 2 cells]
+maj-eval fuel (l2 (fn1 (l1 v-f) (l2 (fn1 (l1 v-z) (l1 v-f)) (n #5))) (fn1 m-nil v-z))
+  = m-num #5   [2921 steps, 2 cells]
+286 passed, 0 failed; 30129189 interaction steps performed; 31295 cells live; 2804 payloads live
+# 286 - 189 = 97: every declaration in eval.hypercubical and laws.hypercubical checked, 0 failed.

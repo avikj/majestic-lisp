@@ -1,0 +1,266 @@
+-- eval.hypercubical — the evaluator core of majestic lisp (src/evaluator/evaluation.rs `maj_eval`,
+-- application.rs `maj_apply`/`maj_apply_closure`/`maj_bind`, core/environment.rs) as a total
+-- checked function. objects are majestic's: nil, t, numbers, symbols, conses, errors, primitives;
+-- a closure is majestic's own list `(lit closure <env> <lambda-list> <body>)` and an environment is
+-- its alist of (symbol . value). forms in order of maj_eval: errors, self-evaluating, symbols,
+-- quote, if, fn, do, and, or, application. closures curry on missing arguments and bodies run in
+-- `maj_env_union(extenv, lexenv)`, as in the rust. not here: quasiquote, mac, def/set, while,
+-- letrec, unwind-protect, apply, destructuring, strings, characters, floats; numbers are naturals.
+-- mit license, as the rest of majestic-lisp (LICENSE).
+
+-- ── 1. objects ────────────────────────────────────────────────────────────────────
+-- symbols are their names as text, packed big-endian in a word
+data Maj = m-nil | m-t | m-num (n : Word) | m-sym (s : Word) | m-cons (a : Maj) (d : Maj)
+         | m-err (e : Word) | m-prim (p : Word)
+
+-- the symbols the evaluator dispatches on
+y-quote : Word
+y-quote = #487301543013
+y-lit : Word
+y-lit = #7104884
+y-closure : Word
+y-closure = #27985248628601445
+y-fn : Word
+y-fn = #26222
+y-if : Word
+y-if = #26982
+y-do : Word
+y-do = #25711
+y-and : Word
+y-and = #6385252
+y-or : Word
+y-or = #28530
+
+-- the errors, by the message the rust gives
+-- 1 "{} is unbound"  2 "Invalid syntax: {}"  3 "Too many arguments in function call"
+-- 4 "Cannot curry function without arguments"  5 "Cannot apply {} to args {}"  6 fuel spent
+-- 7 a primitive given what it does not take  8 destructuring lambda lists (not modelled)
+e-unbound : Maj
+e-unbound = m-err #1
+e-syntax : Maj
+e-syntax = m-err #2
+e-too-many : Maj
+e-too-many = m-err #3
+e-curry : Maj
+e-curry = m-err #4
+e-apply : Maj
+e-apply = m-err #5
+
+-- ── 2. list structure ─────────────────────────────────────────────────────────────
+is-err : Maj → Bool
+is-err (m-err e) = true
+is-err x = false
+
+is-nil : Maj → Bool
+is-nil m-nil = true
+is-nil x = false
+
+is-cons : Maj → Bool
+is-cons (m-cons a d) = true
+is-cons x = false
+
+mcar : Maj → Maj
+mcar (m-cons a d) = a
+mcar x = m-nil
+
+mcdr : Maj → Maj
+mcdr (m-cons a d) = d
+mcdr x = m-nil
+
+-- maj_length: the conses along the spine
+mlen : Maj → Word
+mlen (m-cons a d) = %wadd #1 (mlen d)
+mlen x = #0
+
+proper : Maj → Bool
+proper m-nil = true
+proper (m-cons a d) = proper d
+proper x = false
+
+head-is : Word → Maj → Bool
+head-is w (m-cons (m-sym s) d) = %weq s w
+head-is w x = false
+
+-- maj_literalp: a proper list headed by `lit` is self-evaluating (closures are literals)
+is-literal : Maj → Bool
+is-literal x = andB (proper x) (head-is y-lit x)
+
+-- maj_closurep: a literal whose second element is `closure`
+is-closure : Maj → Bool
+is-closure x = andB (is-literal x) (head-is y-closure (mcdr x))
+
+-- maj_eq on the atoms it compares by identity
+maj-eq : Maj → Maj → Bool
+maj-eq m-nil m-nil = true
+maj-eq m-t m-t = true
+maj-eq (m-num a) (m-num b) = %weq a b
+maj-eq (m-sym a) (m-sym b) = %weq a b
+maj-eq x y = false
+
+m-bool : Bool → Maj
+m-bool b = if b then m-t else m-nil
+
+list2 : Maj → Maj → Maj
+list2 a b = m-cons a (m-cons b m-nil)
+
+-- ── 3. environments (core/environment.rs) ─────────────────────────────────────────
+-- maj_env_push: ((sym . val) . env)
+env-push : Maj → Word → Maj → Maj
+env-push env s v = m-cons (m-cons (m-sym s) v) env
+
+-- maj_env_assoc: the first binding of the symbol
+env-assoc : Maj → Word → Opt Maj
+env-assoc (m-cons (m-cons (m-sym k) v) r) s = if %weq k s then some (m-cons (m-sym k) v) else env-assoc r s
+env-assoc (m-cons b r) s = env-assoc r s
+env-assoc x s = none
+
+binding-key : Maj → Word
+binding-key (m-cons (m-sym k) v) = k
+binding-key x = #0
+
+-- maj_env_union(env1, env2): env2 in its order with env1's binding wherever env1 binds the
+-- symbol, then env1's other bindings pushed on in env1's order
+union-subst : Maj → Maj → Maj
+union-subst e1 (m-cons b r) =
+  m-cons (case env-assoc e1 (binding-key b) of none → b; some b1 → b1) (union-subst e1 r)
+union-subst e1 x = m-nil
+
+union-add : Maj → Maj → Maj
+union-add (m-cons b r) acc =
+  union-add r (case env-assoc acc (binding-key b) of none → m-cons b acc; some b2 → acc)
+union-add x acc = acc
+
+env-union : Maj → Maj → Maj
+env-union e1 e2 = union-add e1 (union-subst e1 e2)
+
+-- the global environment: the primitives modelled here
+y-cons : Word
+y-cons = #1668247155
+y-car : Word
+y-car = #6513010
+y-cdr : Word
+y-cdr = #6513778
+y-eq : Word
+y-eq = #25969
+y-list : Word
+y-list = #1818850164
+
+or-b : Bool → Bool → Bool
+or-b a b = if a then true else b
+
+is-prim-name : Word → Bool
+is-prim-name s =
+  andB (not (%weq s #0)) (or-b (%weq s y-cons) (or-b (%weq s y-car) (or-b (%weq s y-cdr) (or-b (%weq s y-eq)
+    (or-b (%weq s y-list) (or-b (%weq s #43) (or-b (%weq s #45) (or-b (%weq s #42) (%weq s #61)))))))))
+
+
+-- state.lookup: the lexical environment, then the global one
+lookup : Maj → Word → Maj
+lookup env s = case env-assoc env s of
+  some b → mcdr b
+  none → (if is-prim-name s then m-prim s else e-unbound)
+
+-- ── 4. primitives ─────────────────────────────────────────────────────────────────
+num-op : Word → Word → Word → Maj
+num-op p a b =
+  if %weq p #43 then m-num (%wadd a b)
+  else (if %weq p #45 then m-num (%wsub a b)
+  else (if %weq p #42 then m-num (%wmul a b)
+  else m-bool (%weq a b)))
+
+apply-prim : Word → Maj → Maj
+apply-prim p args =
+  if %weq p y-list then args
+  else (if %weq p y-car then mcar (mcar args)
+  else (if %weq p y-cdr then mcdr (mcar args)
+  else (if %weq p y-cons then m-cons (mcar args) (mcar (mcdr args))
+  else (if %weq p y-eq then m-bool (maj-eq (mcar args) (mcar (mcdr args)))
+  else (case mcar args of
+          m-num a → (case mcar (mcdr args) of m-num b → num-op p a b; _ → m-err #7)
+          _ → m-err #7)))))
+
+-- ── 5. binding (maj_bind) ─────────────────────────────────────────────────────────
+-- what is left of the lambda list (for currying) and the extended environment
+data Bound = bound (uargs : Maj) (extenv : Maj) | bind-fail (env : Maj)
+
+bind : Maj → Maj → Maj → Bound
+bind m-nil args env = if is-nil args then bound m-nil env else bind-fail env
+bind (m-cons (m-sym s) r) args env =
+  if is-nil args then bound (m-cons (m-sym s) r) env else bind r (mcdr args) (env-push env s (mcar args))
+bind (m-cons c r) args env = if is-nil args then bound (m-cons c r) env else bind-fail (m-err #8)
+bind (m-sym s) args env = if is-nil args then bound (m-sym s) env else bound m-nil (env-push env s args)
+bind ll args env = if is-nil args then bound ll env else bind-fail env
+
+-- ── 6. the evaluator ──────────────────────────────────────────────────────────────
+-- one recursion: each pending piece of work is a task, and fuel bounds the number of steps
+data Task = t-eval (x : Maj) (env : Maj)
+          | t-evlist (xs : Maj) (env : Maj)
+          | t-do (xs : Maj) (env : Maj) (last : Maj)
+          | t-and (xs : Maj) (env : Maj) (last : Maj)
+          | t-or (xs : Maj) (env : Maj)
+          | t-apply (f : Maj) (args : Maj) (env : Maj)
+
+-- maj_apply_closure: (lit closure <env> <lambda-list> <body>)
+apply-closure : (Task → Maj) → Maj → Maj → Maj → Maj
+apply-closure h fun args lexenv =
+  let cenv = mcar (mcdr (mcdr fun))
+      ll = mcar (mcdr (mcdr (mcdr fun)))
+      body = mcar (mcdr (mcdr (mcdr (mcdr fun))))
+  in if not (%weq (mlen fun) #5) then e-syntax
+     else (if andB (is-nil args) (not (is-nil ll)) then e-curry
+     else (if andB (andB (is-cons ll) (proper ll)) (%wlt (mlen ll) (mlen args)) then e-too-many
+     else (case bind ll args cenv of
+             bind-fail e → e
+             bound u ext →
+               (if not (is-nil u)
+                then m-cons (m-sym y-lit) (m-cons (m-sym y-closure) (m-cons ext (m-cons u (m-cons body m-nil))))
+                else h (t-eval (m-cons (m-sym y-do) body) (env-union ext lexenv))))))
+
+eval-cons : (Task → Maj) → Maj → Maj → Maj → Maj
+eval-cons h a d env =
+  let x = m-cons a d
+  in if is-literal x then x
+  else (if head-is y-quote x then mcar d
+  else (if head-is y-if x then
+          (if not (%weq (mlen x) #4) then e-syntax
+           else (let p = h (t-eval (mcar d) env)
+                 in if is-err p then p
+                    else (if is-nil p then h (t-eval (mcar (mcdr (mcdr d))) env) else h (t-eval (mcar (mcdr d)) env))))
+  else (if head-is y-fn x then
+          (if %wlt (mlen x) #3 then e-syntax
+           else m-cons (m-sym y-lit) (m-cons (m-sym y-closure) (m-cons env (m-cons (mcar d) (m-cons (mcdr d) m-nil)))))
+  else (if head-is y-do x then h (t-do d env m-nil)
+  else (if head-is y-and x then h (t-and d env m-t)
+  else (if head-is y-or x then h (t-or d env)
+  else (let f = h (t-eval a env)
+        in if is-err f then f
+           else (let args = h (t-evlist d env)
+                 in if is-err args then args else h (t-apply f args env)))))))))
+
+task : (Task → Maj) → Task → Maj
+task h (t-eval (m-sym s) env) = lookup env s
+task h (t-eval (m-cons a d) env) = eval-cons h a d env
+task h (t-eval x env) = x
+task h (t-evlist (m-cons x r) env) =
+  let v = h (t-eval x env)
+  in if is-err v then v
+     else (let rs = h (t-evlist r env) in if is-err rs then rs else m-cons v rs)
+task h (t-evlist xs env) = m-nil
+task h (t-do (m-cons x r) env last) =
+  let v = h (t-eval x env) in if is-err v then v else h (t-do r env v)
+task h (t-do xs env last) = last
+task h (t-and (m-cons x r) env last) =
+  let v = h (t-eval x env) in if is-nil v then m-nil else h (t-and r env v)
+task h (t-and xs env last) = last
+task h (t-or (m-cons x r) env) =
+  let v = h (t-eval x env) in if is-nil v then h (t-or r env) else v
+task h (t-or xs env) = m-nil
+task h (t-apply (m-prim p) args env) = apply-prim p args
+task h (t-apply f args env) = if is-closure f then apply-closure h f args env else e-apply
+
+run : Word → Task → Maj
+run fuel t = %welimP (λ v → Task → Maj) fuel (λ t → m-err #6) (λ k h t → task h t) t
+
+-- evaluate at top level (empty lexical environment)
+maj-eval : Word → Maj → Maj
+maj-eval fuel x = run fuel (t-eval x m-nil)

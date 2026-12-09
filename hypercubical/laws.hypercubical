@@ -1,0 +1,223 @@
+-- laws.hypercubical — what eval.hypercubical proves about majestic lisp: laws for every value,
+-- and the outputs of the rust interpreter (majestic-lisp v0.4.3 at f3096f5, built and run with
+-- `-e`) reproduced form for form.
+-- mit license, as the rest of majestic-lisp (LICENSE).
+import "eval.hypercubical"
+
+-- ── 1. writing forms ──────────────────────────────────────────────────────────────
+sy : Word → Maj
+sy s = m-sym s
+
+l1 : Maj → Maj
+l1 a = m-cons a m-nil
+l2 : Maj → Maj → Maj
+l2 a b = m-cons a (l1 b)
+l3 : Maj → Maj → Maj → Maj
+l3 a b c = m-cons a (l2 b c)
+l4 : Maj → Maj → Maj → Maj → Maj
+l4 a b c d = m-cons a (l3 b c d)
+
+-- (fn ll body)
+fn1 : Maj → Maj → Maj
+fn1 ll body = l3 (sy y-fn) ll body
+
+v-x : Maj
+v-x = sy #120
+v-y : Maj
+v-y = sy #121
+v-z : Maj
+v-z = sy #122
+v-f : Maj
+v-f = sy #102
+
+fuel : Word
+fuel = #200
+
+-- ── 2. laws, for every value ──────────────────────────────────────────────────────
+-- 'x is x, for every object x (errors included)
+quote-is-identity : (x : Maj) → Path Maj (maj-eval fuel (l2 (sy y-quote) x)) x
+quote-is-identity x = refl
+
+-- ((fn (x) x) n) is n, for every number
+identity : (n : Word) → Path Maj (maj-eval fuel (l2 (fn1 (l1 v-x) v-x) (m-num n))) (m-num n)
+identity n = refl
+
+-- lexical capture: (((fn (x) (fn (y) x)) a) b) is a, for all numbers a and b
+k-combinator : (a b : Word) →
+  Path Maj (maj-eval fuel (l2 (l2 (fn1 (l1 v-x) (fn1 (l1 v-y) v-x)) (m-num a)) (m-num b))) (m-num a)
+k-combinator a b = refl
+
+-- currying: ((fn (x y) (cons x y)) a b) and (((fn (x y) (cons x y)) a) b) are both (a . b)
+pair-fn : Maj
+pair-fn = fn1 (l2 v-x v-y) (l3 (sy y-cons) v-x v-y)
+
+curry-full : (a b : Word) → Path Maj (maj-eval fuel (l3 pair-fn (m-num a) (m-num b))) (m-cons (m-num a) (m-num b))
+curry-full a b = refl
+
+curry-partial : (a b : Word) → Path Maj (maj-eval fuel (l2 (l2 pair-fn (m-num a)) (m-num b))) (m-cons (m-num a) (m-num b))
+curry-partial a b = refl
+
+-- applying a function to one argument too few gives back a closure over the rest: (lit closure
+-- ((x . a)) (y) ((cons x y)))
+curry-closure : (a : Word) →
+  Path Maj (maj-eval fuel (l2 pair-fn (m-num a)))
+    (m-cons (sy y-lit) (m-cons (sy y-closure) (m-cons (l1 (m-cons v-x (m-num a)))
+      (m-cons (l1 v-y) (m-cons (l1 (l3 (sy y-cons) v-x v-y)) m-nil)))))
+curry-closure a = refl
+
+-- a body sees its caller's bindings for names it does not bind itself (maj_env_union with the
+-- caller's lexenv): ((fn (f) ((fn (z) (f)) n)) (fn () z)) is n, for every number
+caller-binding-visible : (n : Word) →
+  Path Maj (maj-eval fuel (l2 (fn1 (l1 v-f) (l2 (fn1 (l1 v-z) (l1 v-f)) (m-num n))) (fn1 m-nil v-z))) (m-num n)
+caller-binding-visible n = refl
+
+-- one argument too many is an error, whatever the arguments
+too-many : (a b : Word) → Path Maj (maj-eval fuel (l3 (fn1 (l1 v-x) v-x) (m-num a) (m-num b))) e-too-many
+too-many a b = refl
+
+-- no arguments to a function that takes some is an error
+no-curry-from-nothing : Path Maj (maj-eval fuel (l1 (fn1 (l1 v-x) v-x))) e-curry
+no-curry-from-nothing = refl
+
+-- `if` takes exactly three forms: (if p c) is invalid syntax for every p and c
+if-needs-else : (p c : Maj) → Path Maj (maj-eval fuel (l3 (sy y-if) p c)) e-syntax
+if-needs-else p c = refl
+
+-- (if nil a b) is b and (if t a b) is a, for all numbers
+if-nil : (a b : Word) → Path Maj (maj-eval fuel (l4 (sy y-if) m-nil (m-num a) (m-num b))) (m-num b)
+if-nil a b = refl
+
+if-t : (a b : Word) → Path Maj (maj-eval fuel (l4 (sy y-if) m-t (m-num a) (m-num b))) (m-num a)
+if-t a b = refl
+
+-- (do a b) is b, (and a b) is b, (or nil a) is a, for all numbers
+do-last : (a b : Word) → Path Maj (maj-eval fuel (l3 (sy y-do) (m-num a) (m-num b))) (m-num b)
+do-last a b = refl
+
+and-last : (a b : Word) → Path Maj (maj-eval fuel (l3 (sy y-and) (m-num a) (m-num b))) (m-num b)
+and-last a b = refl
+
+or-first : (a : Word) → Path Maj (maj-eval fuel (l3 (sy y-or) m-nil (m-num a))) (m-num a)
+or-first a = refl
+
+-- ── 3. the rust interpreter, form for form ─────────────────────────────────────────
+-- each expected value is what `majestic-lisp -s -q -e '(print <form>)'` printed
+n : Word → Maj
+n k = m-num k
+
+q : Maj → Maj
+q x = l2 (sy y-quote) x
+
+v-n : Maj
+v-n = sy #110
+v-self : Maj
+v-self = sy #1936026726
+v-fib : Maj
+v-fib = sy #6711650
+v-rest : Maj
+v-rest = sy #1919251316
+v-a : Maj
+v-a = sy #97
+v-b : Maj
+v-b = sy #98
+v-c : Maj
+v-c = sy #99
+
+big : Word
+big = #3000000
+
+-- the cases: a form and what the rust printed
+data Case = case-of (form : Maj) (want : Maj)
+
+maj-same : Maj → Maj → Bool
+maj-same m-nil m-nil = true
+maj-same m-t m-t = true
+maj-same (m-num a) (m-num b) = %weq a b
+maj-same (m-sym a) (m-sym b) = %weq a b
+maj-same (m-err a) (m-err b) = %weq a b
+maj-same (m-prim a) (m-prim b) = %weq a b
+maj-same (m-cons a d) (m-cons b e) = andB (maj-same a b) (maj-same d e)
+maj-same x y = false
+
+case-ok : Case → Bool
+case-ok (case-of x w) = maj-same (maj-eval big x) w
+
+cases-ok : List Case → Bool
+cases-ok nil = true
+cases-ok (cons c r) = andB (case-ok c) (cases-ok r)
+
+-- (fn (self n) (if (= n 0) 1 (* n (self self (- n 1)))))
+fact-fn : Maj
+fact-fn = fn1 (l2 v-self v-n)
+  (l4 (sy y-if) (l3 (sy #61) v-n (n #0)) (n #1)
+      (l3 (sy #42) v-n (l3 v-self v-self (l3 (sy #45) v-n (n #1)))))
+
+-- (fn (fib n) (if (= n 0) 0 (if (= n 1) 1 (+ (fib fib (- n 1)) (fib fib (- n 2))))))
+fib-fn : Maj
+fib-fn = fn1 (l2 v-fib v-n)
+  (l4 (sy y-if) (l3 (sy #61) v-n (n #0)) (n #0)
+    (l4 (sy y-if) (l3 (sy #61) v-n (n #1)) (n #1)
+      (l3 (sy #43) (l3 v-fib v-fib (l3 (sy #45) v-n (n #1))) (l3 v-fib v-fib (l3 (sy #45) v-n (n #2))))))
+
+-- (fn (f n) (f f n))
+self-apply : Maj
+self-apply = fn1 (l2 v-f v-n) (l3 v-f v-f v-n)
+
+the-rust-prints : List Case
+the-rust-prints =
+  -- ((fn (f) ((fn (z) (f)) 5)) (fn () z))  =>  5
+  cons (case-of (l2 (fn1 (l1 v-f) (l2 (fn1 (l1 v-z) (l1 v-f)) (n #5))) (fn1 m-nil v-z)) (n #5))
+  -- (((fn (x y) (cons x y)) 1) 2)  =>  (1 . 2)
+  (cons (case-of (l2 (l2 pair-fn (n #1)) (n #2)) (m-cons (n #1) (n #2)))
+  -- ((fn (x) x) 1 2)  =>  Too many arguments in function call
+  (cons (case-of (l3 (fn1 (l1 v-x) v-x) (n #1) (n #2)) e-too-many)
+  -- ((fn (x) x))  =>  Cannot curry function without arguments
+  (cons (case-of (l1 (fn1 (l1 v-x) v-x)) e-curry)
+  -- ((fn (f n) (f f n)) (fn (self n) ...) 10)  =>  3628800
+  (cons (case-of (l3 self-apply fact-fn (n #10)) (n #3628800))
+  -- ((fn (f n) (f f n)) (fn (fib n) ...) 15)  =>  610
+  (cons (case-of (l3 self-apply fib-fn (n #15)) (n #610))
+  -- (and 1 2 3)  =>  3
+  (cons (case-of (l4 (sy y-and) (n #1) (n #2) (n #3)) (n #3))
+  -- (or nil 4)  =>  4
+  (cons (case-of (l3 (sy y-or) m-nil (n #4)) (n #4))
+  -- (and 1 nil 3)  =>  nil
+  (cons (case-of (l4 (sy y-and) (n #1) m-nil (n #3)) m-nil)
+  -- (do 1 2 3)  =>  3
+  (cons (case-of (l4 (sy y-do) (n #1) (n #2) (n #3)) (n #3))
+  -- (do)  =>  nil
+  (cons (case-of (l1 (sy y-do)) m-nil)
+  -- '(1 . 2)  =>  (1 . 2)
+  (cons (case-of (q (m-cons (n #1) (n #2))) (m-cons (n #1) (n #2)))
+  -- (car (cons 1 2))  =>  1
+  (cons (case-of (l2 (sy y-car) (l3 (sy y-cons) (n #1) (n #2))) (n #1))
+  -- (eq 'a 'a)  =>  t
+  (cons (case-of (l3 (sy y-eq) (q v-a) (q v-a)) m-t)
+  -- (if nil 1 2)  =>  2
+  (cons (case-of (l4 (sy y-if) m-nil (n #1) (n #2)) (n #2))
+  -- (if 1 2)  =>  Invalid syntax: (if 1 2)
+  (cons (case-of (l3 (sy y-if) (n #1) (n #2)) e-syntax)
+  -- ((fn (x . rest) rest) 1 2 3)  =>  (2 3)
+  (cons (case-of (l4 (fn1 (m-cons v-x v-rest) v-rest) (n #1) (n #2) (n #3)) (l2 (n #2) (n #3)))
+  -- ((fn x x) 1 2)  =>  (1 2)
+  (cons (case-of (l3 (fn1 v-x v-x) (n #1) (n #2)) (l2 (n #1) (n #2)))
+  -- (= 3 3)  =>  t
+  (cons (case-of (l3 (sy #61) (n #3) (n #3)) m-t)
+  -- (list 1 2 3)  =>  (1 2 3)
+  (cons (case-of (l4 (sy y-list) (n #1) (n #2) (n #3)) (l3 (n #1) (n #2) (n #3)))
+  -- (cdr (list 1 2 3))  =>  (2 3)
+  (cons (case-of (l2 (sy y-cdr) (l4 (sy y-list) (n #1) (n #2) (n #3))) (l2 (n #2) (n #3)))
+  -- ((fn (x) ((fn (x) x) 2)) 1)  =>  2
+  (cons (case-of (l2 (fn1 (l1 v-x) (l2 (fn1 (l1 v-x) v-x) (n #2))) (n #1)) (n #2))
+  -- (undefined-thing)  =>  undefined-thing is unbound
+  (cons (case-of (l1 (sy #609737751703022253203569633869262439)) e-unbound)
+  -- (((fn (a b c) (list a b c)) 1) 2 3)  =>  (1 2 3)
+  (cons (case-of (l3 (l2 (fn1 (l3 v-a v-b v-c) (l4 (sy y-list) v-a v-b v-c)) (n #1)) (n #2) (n #3)) (l3 (n #1) (n #2) (n #3)))
+  nil)))))))))))))))))))))))
+
+agrees-with-the-rust : cases-ok the-rust-prints ≡ true
+agrees-with-the-rust = refl
+
+#show maj-eval fuel (l2 pair-fn (n #1))
+#show maj-eval big (l3 self-apply fact-fn (n #10))
+#show maj-eval fuel (l2 (fn1 (l1 v-f) (l2 (fn1 (l1 v-z) (l1 v-f)) (n #5))) (fn1 m-nil v-z))
